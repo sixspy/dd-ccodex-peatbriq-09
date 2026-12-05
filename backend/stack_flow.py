@@ -129,3 +129,159 @@ def stack_board(conn) -> dict:
         "remain_tons_total": round(tons, 2),
         "stacks": stacks[:12],
     }
+
+
+# ---------- peatbriq-09 · 砖垛库存（按砖数账，出砖放行同事务入账） ----------
+
+DEMO_BRICK_PILE = {
+    "pile_code": "BRK-砖垛甲",
+    "yard_slot": "压砖车间外·甲砖垛",
+    "cap_bricks": 50000,
+}
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat()
+
+
+def ensure_brick_piles(conn) -> None:
+    """幂等补齐演示砖垛（老库启动时也能获得 f09 库存主数据）。"""
+    now = _now_iso()
+    conn.execute(
+        """INSERT OR IGNORE INTO brick_piles(pile_code, yard_slot, cap_bricks, brick_count, status, updated_at)
+           VALUES (?,?,?,0,'空垛',?)""",
+        (
+            DEMO_BRICK_PILE["pile_code"],
+            DEMO_BRICK_PILE["yard_slot"],
+            DEMO_BRICK_PILE["cap_bricks"],
+            now,
+        ),
+    )
+    conn.execute(
+        """INSERT OR IGNORE INTO brick_piles(pile_code, yard_slot, cap_bricks, brick_count, status, updated_at)
+           VALUES (?,?,?,0,'空垛',?)""",
+        ("BRK-砖垛乙", "棚内·乙砖垛", 30000, now),
+    )
+    conn.commit()
+
+
+def list_brick_piles(conn) -> list[dict]:
+    return store.fetchall(conn, "SELECT * FROM brick_piles ORDER BY pile_code")
+
+
+def get_brick_pile(conn, pile_code: str) -> dict | None:
+    return store.fetchone(conn, "SELECT * FROM brick_piles WHERE pile_code=?", (pile_code,))
+
+
+def create_brick_pile(
+    conn,
+    *,
+    pile_code: str,
+    yard_slot: str,
+    cap_bricks: int,
+    actor: str,
+) -> dict:
+    if not pile_code or not pile_code.strip():
+        raise PolicyError("砖垛编码不能为空")
+    if int(cap_bricks) <= 0:
+        raise PolicyError("砖垛容量须为正整数")
+    if get_brick_pile(conn, pile_code):
+        raise PolicyError(f"砖垛编码已存在: {pile_code}")
+    now = _now_iso()
+    cur = conn.execute(
+        """INSERT INTO brick_piles(pile_code, yard_slot, cap_bricks, brick_count, status, updated_at)
+           VALUES (?,?,?,0,'空垛',?)""",
+        (pile_code, yard_slot or "", int(cap_bricks), now),
+    )
+    pid = cur.lastrowid
+    store.write_journal(conn, actor, "brick_pile.create", f"brick_pile:{pid}", {"pile_code": pile_code})
+    conn.commit()
+    return store.fetchone(conn, "SELECT * FROM brick_piles WHERE id=?", (pid,))
+
+
+def list_brick_pile_ledger(conn, pile_id: int | None = None) -> list[dict]:
+    if pile_id is None:
+        return store.fetchall(
+            conn,
+            """
+            SELECT bl.*, bp.pile_code, o.exit_code, st.stamp_code
+            FROM brick_pile_ledgers bl
+            JOIN brick_piles bp ON bp.id=bl.pile_id
+            LEFT JOIN brick_exit_orders o ON o.id=bl.exit_id
+            LEFT JOIN exit_release_stamps st ON st.id=bl.stamp_id
+            ORDER BY bl.id DESC
+            """,
+        )
+    return store.fetchall(
+        conn,
+        """
+        SELECT bl.*, bp.pile_code, o.exit_code, st.stamp_code
+        FROM brick_pile_ledgers bl
+        JOIN brick_piles bp ON bp.id=bl.pile_id
+        LEFT JOIN brick_exit_orders o ON o.id=bl.exit_id
+        LEFT JOIN exit_release_stamps st ON st.id=bl.stamp_id
+        WHERE bl.pile_id=?
+        ORDER BY bl.id DESC
+        """,
+        (pile_id,),
+    )
+
+
+def apply_brick_exit(
+    conn,
+    *,
+    pile_code: str,
+    brick_count: int,
+    exit_id: int,
+    stamp_id: int,
+    actor: str,
+    note: str = "",
+) -> dict:
+    """出砖放行事务内调用：砖数入垛并写台账。
+
+    刻意不 commit —— 必须与放行章、出砖单状态在同一事务提交（甲物化）。
+    砖垛不存在时按出砖单指定编码自动建垛。
+    """
+    brick_count = int(brick_count)
+    if brick_count <= 0:
+        raise PolicyError("出砖砖数须为正")
+    now = _now_iso()
+    pile = get_brick_pile(conn, pile_code)
+    if not pile:
+        cur = conn.execute(
+            """INSERT INTO brick_piles(pile_code, yard_slot, cap_bricks, brick_count, status, updated_at)
+               VALUES (?, '出砖自动建垛', 100000, 0, '空垛', ?)""",
+            (pile_code, now),
+        )
+        pile_id = cur.lastrowid
+        pile = store.fetchone(conn, "SELECT * FROM brick_piles WHERE id=?", (pile_id,))
+    else:
+        pile_id = int(pile["id"])
+
+    new_count = int(pile["brick_count"]) + brick_count
+    cap = int(pile["cap_bricks"])
+    if new_count > cap + 0:
+        raise PolicyError(f"砖垛 {pile_code} 容量不足：现 {pile['brick_count']} + {brick_count} > {cap}")
+    status = "在垛" if new_count < cap else "满垛"
+    conn.execute(
+        "UPDATE brick_piles SET brick_count=?, status=?, updated_at=? WHERE id=?",
+        (new_count, status, now, pile_id),
+    )
+    cur = conn.execute(
+        """INSERT INTO brick_pile_ledgers(
+             pile_id, exit_id, stamp_id, change_bricks, direction, operator, note, created_at)
+           VALUES (?,?,?,?, '入垛', ?, ?, ?)""",
+        (pile_id, exit_id, stamp_id, brick_count, actor, note, now),
+    )
+    return {"pile_id": pile_id, "ledger_id": cur.lastrowid, "brick_count": new_count}
+
+
+def brick_stack_board(conn) -> dict:
+    piles = list_brick_piles(conn)
+    return {
+        "pile_count": len(piles),
+        "brick_total": sum(int(p["brick_count"]) for p in piles),
+        "piles": piles[:12],
+    }

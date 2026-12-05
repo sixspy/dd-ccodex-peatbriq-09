@@ -52,6 +52,12 @@
           <span class="muted">进行中 / 共 ${dash.dry.rack_total} 架</span></div>
         <div class="card"><h2>压砖机次</h2><div class="stat">${dash.press.batched_count}</div>
           <span class="muted">已结批</span></div>
+        <div class="card"><h2>出砖待检</h2><div class="stat">${(dash.exit && dash.exit.summary.pending) ?? 0}</div>
+          <span class="muted">待检匣 · 齐套可放 ${(dash.exit && dash.exit.summary.releasable) ?? 0}</span></div>
+        <div class="card"><h2>出砖放行章</h2><div class="stat">${(dash.exit && dash.exit.summary.released) ?? 0}</div>
+          <span class="muted">缺快测零章 · 锁「出砖快测锁」</span></div>
+        <div class="card"><h2>砖垛砖数</h2><div class="stat">${(dash.exit && dash.exit.summary.brick_in_piles) ?? 0}</div>
+          <span class="muted">正式放行入账</span></div>
         <div class="card"><h2>垛场余吨</h2><div class="stat">${dash.stack.remain_tons_total}</div>
           <span class="muted">垛位 ${dash.stack.stack_count}</span></div>
         <div class="card"><h2>累计发运</h2><div class="stat">${dash.ship.shipped_tons}</div>
@@ -274,7 +280,9 @@
       </div>
       <div class="card">
         <h2>结批</h2>
-        <p class="muted">须先录入实际砖数，再点结批。未结批禁止正式热值证。</p>
+        <p class="muted">须先录入实际砖数，再点结批。未结批禁止正式热值证。
+          结批后的砖走出砖链：<a href="/exit.html">出砖放行（待检匣/盖章）</a> →
+          <a href="/moisture.html">含水快测联检（回执齐套）</a>；缺快测回执不得盖放行章。</p>
         <div id="shift-ops"></div>
       </div>
       <div class="card">
@@ -568,6 +576,236 @@
     };
   }
 
+  function gateBadge(j) {
+    j = j || {};
+    if (j.releasable) return "<span class='badge ok'>齐套合格</span>";
+    if (j.verdict === "超标拒签") return "<span class='badge err'>超标拒签</span>";
+    return `<span class='badge warn'>缺测 ${j.received || 0}/${j.required || 0}</span>`;
+  }
+
+  async function renderMoisture() {
+    const board = await API.get("/api/exit-moisture/board");
+    const meter = board.meter || {};
+    const s = board.summary || {};
+    main.innerHTML = `
+      <div class="card">
+        <h2>含水快测联检 · 回执采集</h2>
+        <p>快测仪：${meter.linked ? "<span class='badge ok'>已联机</span>" : "<span class='badge warn'>空桩未联机</span>"}
+          最近读数 <strong>${meter.last_pct ?? "—"}%</strong> · 出砖放行上限 <strong>${board.max_pct}%</strong>
+          · <a href="/stubs.html">去外置空桩页联机/设读数 →</a></p>
+        <form class="inline" id="form-exit-moist">
+          <label>出砖单<select name="exit_id">${(board.orders || [])
+            .map((o) => `<option value="${o.id}">${o.exit_code}（${o.shift_code}）</option>`)
+            .join("")}</select></label>
+          <label>样位/砖排<input name="sample_slot" placeholder="如 A-01" /></label>
+          <label>快测含水%<input name="moisture_pct" type="number" step="0.1" placeholder="手工值" /></label>
+          <label><input name="use_stub" type="checkbox" /> 用快测仪读数</label>
+          <button type="submit">记快测回执</button>
+        </form>
+        <p class="muted">每条回执留痕（手工/快测仪）。回执数达到齐套项数且全部不超上限，联检才判「齐套合格」；任何凭空的联检通过记录都不能替代回执。</p>
+      </div>
+      <div class="grid">
+        <div class="card"><h2>出砖单</h2><div class="stat">${s.exit_total || 0}</div><span class="muted">已登记出砖申请</span></div>
+        <div class="card"><h2>回执齐套</h2><div class="stat">${s.complete || 0}</div><span class="muted">分项数已够</span></div>
+        <div class="card"><h2>齐套可放</h2><div class="stat">${s.releasable || 0}</div><span class="muted">齐套且全部合格</span></div>
+        <div class="card"><h2>缺测/超标</h2><div class="stat">${(s.missing || 0) + (s.over || 0)}</div><span class="muted">缺项单 ${s.missing || 0} · 超标单 ${s.over || 0}</span></div>
+      </div>
+      <div class="card">
+        <h2>出砖单齐套状态</h2>
+        <div id="moist-rows"></div>
+      </div>
+      <div class="card">
+        <h2>最近快测回执</h2>
+        ${tableFrom(board.recent_receipts || [], [
+          { key: "captured_at", label: "时间", fmt: (r) => (r.captured_at || "").replace("T", " ").slice(0, 16) },
+          { key: "exit_code", label: "出砖单" },
+          { key: "seq", label: "分项" },
+          { key: "sample_slot", label: "样位" },
+          { key: "moisture_pct", label: "含水%" },
+          { key: "verdict", label: "判定", fmt: (r) => (r.verdict === "合格" ? "<span class='badge ok'>合格</span>" : "<span class='badge err'>超标</span>") },
+          { key: "source", label: "来源" },
+          { key: "operator", label: "工号" },
+        ])}
+      </div>`;
+
+    const rowsWrap = document.getElementById("moist-rows");
+    const orders = board.orders || [];
+    if (!orders.length) {
+      rowsWrap.innerHTML = "<p class='muted'>暂无出砖单，请先在出砖页登记。</p>";
+    }
+    orders.forEach((o) => {
+      const j = o.joint || {};
+      const row = el("div", "exit-row");
+      row.innerHTML = `
+        <div class="exit-row-main">
+          <strong>${o.exit_code}</strong>
+          <span class="muted">机次 ${o.shift_code} · ${o.brick_count} 砖 · 目标 ${o.pile_code}</span>
+          <span>齐套 ${j.received || 0}/${j.required || 0} 项 ${gateBadge(j)}
+            ${j.avg_pct != null ? `· 均值 ${j.avg_pct}%` : ""}</span>
+          <span class="muted">出砖单状态：${o.status}${o.status === "已放行" ? "（已有放行章）" : ""}</span>
+        </div>`;
+      const b = el("button", j.releasable && o.status !== "已放行" ? "" : "secondary", "发起联检");
+      b.type = "button";
+      b.disabled = !(j.releasable && o.status !== "已放行");
+      if (b.disabled) b.title = o.status === "已放行" ? "该单已放行" : `回执未齐套/超标（${j.received || 0}/${j.required || 0}）`;
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const res = await API.post("/api/exit-moisture/joint-check", { exit_id: o.id });
+          flash(`联检记录 ${res.check.check_code}：${res.check.verdict}`, "ok");
+          renderMoisture();
+        } catch (e) {
+          flash(e.message, "err");
+          renderMoisture();
+        }
+      };
+      row.appendChild(b);
+      rowsWrap.appendChild(row);
+    });
+
+    document.getElementById("form-exit-moist").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      try {
+        await API.post("/api/exit-moisture/receipts", {
+          exit_id: parseInt(fd.get("exit_id"), 10),
+          moisture_pct: fd.get("moisture_pct") ? parseFloat(fd.get("moisture_pct")) : null,
+          use_stub: fd.get("use_stub") === "on",
+          sample_slot: fd.get("sample_slot") || "",
+        });
+        flash("含水快测回执已留痕", "ok");
+        renderMoisture();
+      } catch (e) {
+        flash(e.message, "err");
+      }
+    };
+  }
+
+  async function renderExit() {
+    const [board, shifts] = await Promise.all([
+      API.get("/api/exit-board"),
+      API.get("/api/shifts"),
+    ]);
+    const batched = shifts.filter((s) => s.batched);
+    const piles = board.piles || [];
+    const s = board.summary || {};
+    main.innerHTML = `
+      <div class="card">
+        <h2>出砖申请 · 入待检匣</h2>
+        <p class="muted">机次结批后登记出砖单；快测回执齐套前，正式放行栏不生效。
+          唯一放行写口采用甲物化：<strong>齐套核验 + 出砖放行章 + 砖垛入账同事务</strong>，
+          缺快测则放行章零写入；争用键 <code>${board.lock_name || "出砖快测锁"}</code> 串行双放、一单一章。</p>
+        <form class="inline" id="form-exit">
+          <label>出砖单号<input name="exit_code" required placeholder="EX-F09-..." /></label>
+          <label>压砖机次<select name="shift_id">${batched
+            .map((x) => `<option value="${x.id}">${x.shift_code}（${x.brick_count}砖）</option>`)
+            .join("")}</select></label>
+          <label>出砖砖数<input name="brick_count" type="number" value="300" min="1" /></label>
+          <label>目标砖垛<select name="pile_code">
+            ${piles.map((p) => `<option value="${p.pile_code}">${p.pile_code}（现 ${p.brick_count} 砖）</option>`).join("")}
+            <option value="">放行时自动建垛</option>
+          </select></label>
+          <label>齐套项数<input name="required_checks" type="number" value="3" min="1" max="20" /></label>
+          <button type="submit">登记出砖单</button>
+        </form>
+        <p class="muted">还没有已结批机次？先到 <a href="/press.html">压砖页</a> 记砖数并结批，再到
+          <a href="/moisture.html">含水快测页</a> 录齐套回执。</p>
+      </div>
+      <div class="grid">
+        <div class="card"><h2>待检匣</h2><div class="stat">${s.pending || 0}</div><span class="muted">无正式放行章的出砖单</span></div>
+        <div class="card"><h2>齐套可放</h2><div class="stat">${s.releasable || 0}</div><span class="muted">快测齐套合格</span></div>
+        <div class="card"><h2>已盖放行章</h2><div class="stat">${s.released || 0}</div><span class="muted">放行章 ${s.stamp_count || 0} 枚（一单一章）</span></div>
+        <div class="card"><h2>砖垛砖数</h2><div class="stat">${s.brick_in_piles || 0}</div><span class="muted">仅正式放行同事务入账</span></div>
+      </div>
+      <div class="card">
+        <h2>出砖单与正式放行栏</h2>
+        <div id="exit-rows"></div>
+        <p class="muted">放行栏只认放行章行（<code>exit_release_stamps</code>）：订单状态即使被脏刷成「已放行」、
+          带假章号，只要章表无行就显示「无正式章」且不可再放——幻象联检/假出砖/假库存均不能把缺测刷成可放。</p>
+      </div>
+      <div class="card">
+        <h2>砖垛库存</h2>
+        ${tableFrom(piles, [
+          { key: "pile_code", label: "砖垛码" },
+          { key: "yard_slot", label: "场位" },
+          { key: "brick_count", label: "砖数" },
+          { key: "cap_bricks", label: "容量(砖)" },
+          { key: "status", label: "状态" },
+        ])}
+        <h2 style="margin-top:1rem">砖垛台账</h2>
+        ${tableFrom(board.ledger || [], [
+          { key: "created_at", label: "时间", fmt: (r) => (r.created_at || "").replace("T", " ").slice(0, 16) },
+          { key: "pile_code", label: "砖垛" },
+          { key: "exit_code", label: "出砖单" },
+          { key: "change_bricks", label: "变动", fmt: (r) => `${r.direction === "入垛" ? "+" : ""}${r.change_bricks} 砖` },
+          { key: "stamp_code", label: "放行章" },
+          { key: "operator", label: "工号" },
+        ])}
+      </div>`;
+
+    const wrap = document.getElementById("exit-rows");
+    const orders = board.orders || [];
+    if (!orders.length) {
+      wrap.innerHTML = "<p class='muted'>暂无出砖单</p>";
+    }
+    orders.forEach((r) => {
+      const j = r.joint || {};
+      // 页面可放性完全由服务端现算字段决定：齐套合格且章表无行
+      const canRelease = r.releasable === true && !r.stamp;
+      const row = el("div", "exit-row");
+      const stampCell = r.stamp
+        ? `<span class="badge ok">${r.stamp.stamp_code}</span>`
+        : "<span class='badge warn'>无正式章</span>";
+      row.innerHTML = `
+        <div class="exit-row-main">
+          <strong>${r.exit_code}</strong>
+          <span class="muted">机次 ${r.shift_code} · ${r.brick_count} 砖 · 目标 ${r.pile_code} · 登记 ${r.applicant || "—"}</span>
+          <span>联检：${gateBadge(j)}${j.avg_pct != null ? ` 均值 ${j.avg_pct}%` : ""}</span>
+          <span>正式放行栏：${stampCell}</span>
+          <span class="muted">订单状态：${r.status}</span>
+        </div>`;
+      const btn = el("button", canRelease ? "" : "secondary",
+        r.stamp ? "已放行（章已落库）" : canRelease ? "盖出砖放行章" : "缺快测·禁放");
+      btn.type = "button";
+      btn.disabled = !canRelease;
+      btn.title = r.stamp
+        ? `已有放行章 ${r.stamp.stamp_code}，禁止双放`
+        : `快测未齐套（${j.received || 0}/${j.required || 0}）或判定 ${j.verdict || "缺测"}，服务端将零章拒绝`;
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const res = await API.post(`/api/exit-orders/${r.id}/release`, {});
+          flash(`放行章 ${res.stamp.stamp_code} 已与齐套核验、砖垛入账同事务落库`, "ok");
+          renderExit();
+        } catch (e) {
+          flash(e.message, "err");
+          renderExit();
+        }
+      };
+      row.appendChild(btn);
+      wrap.appendChild(row);
+    });
+
+    document.getElementById("form-exit").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      try {
+        await API.post("/api/exit-orders", {
+          exit_code: fd.get("exit_code"),
+          shift_id: parseInt(fd.get("shift_id"), 10),
+          brick_count: parseInt(fd.get("brick_count") || "0", 10),
+          pile_code: fd.get("pile_code") || "",
+          required_checks: parseInt(fd.get("required_checks") || "3", 10),
+          note: "",
+        });
+        flash("出砖申请已入待检匣", "ok");
+        renderExit();
+      } catch (e) {
+        flash(e.message, "err");
+      }
+    };
+  }
+
   function bindNav() {
     /* 顶栏由 vue-shell.js 托管 */
   }
@@ -577,6 +815,8 @@
     cut: renderCut,
     dry: renderDry,
     press: renderPress,
+    exit: renderExit,
+    moisture: renderMoisture,
     calorific: renderCalorific,
     stack: renderStack,
     ship: renderShip,

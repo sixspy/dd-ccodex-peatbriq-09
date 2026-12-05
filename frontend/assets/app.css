@@ -247,3 +247,49 @@ button:disabled {
 .chain span:last-child::after {
   content: "";
 }
+
+/* ===== peatbriq-09 出砖快测联检 ===== */
+.badge.err {
+  background: #f6d9d4;
+  color: #9c2f1d;
+}
+
+.exit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  flex-wrap: wrap;
+  padding: 0.7rem 0.8rem;
+  margin: 0.5rem 0;
+  border: 1px solid #e2d6c4;
+  border-radius: 8px;
+  background: #fffdf8;
+}
+
+.exit-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.exit-row-main .muted {
+  font-size: 0.82rem;
+}
+
+.exit-row button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+code {
+  background: #efe7d8;
+  padding: 0.1rem 0.35rem;
+  border-radius: 4px;
+  font-size: 0.85em;
+}
+
+a {
+  color: var(--ok);
+}

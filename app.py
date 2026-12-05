@@ -13,6 +13,8 @@ from backend import (
     calorimeter_stub,
     cut_flow,
     dry_flow,
+    exit_flow,
+    exit_moist_flow,
     identity,
     moisture_stub,
     mutex,
@@ -39,6 +41,7 @@ def db():
         identity.ensure_demo_staff(_CONN)
         calorimeter_stub.ensure(_CONN)
         moisture_stub.ensure(_CONN)
+        exit_flow.ensure(_CONN)
         _CONN.commit()
     return _CONN
 
@@ -61,6 +64,8 @@ def actor_from(authorization: str | None, *, write: bool = False) -> dict:
 def map_err(exc: Exception) -> HTTPException:
     if isinstance(exc, LookupError):
         return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, policy.ConflictError):
+        return HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, policy.PolicyError):
         return HTTPException(status_code=400, detail=str(exc))
     if isinstance(exc, PermissionError):
@@ -124,6 +129,9 @@ def api_dashboard(authorization: str | None = Header(default=None)):
         "calorific": calorific_flow.calorific_board(conn),
         "stack": stack_flow.stack_board(conn),
         "ship": ship_flow.ship_board(conn),
+        "exit": exit_flow.exit_board(conn),
+        "exit_moisture": exit_moist_flow.moisture_board(conn),
+        "brick_piles": stack_flow.brick_stack_board(conn),
         "calorimeter": calorimeter_stub.get_state(conn),
         "moisture_meter": moisture_stub.get_state(conn),
     }
@@ -383,6 +391,155 @@ def api_batch(shift_id: int, authorization: str | None = Header(default=None)):
     user = actor_from(authorization, write=True)
     try:
         return press_batch_flow.close_batch(db(), shift_id, user["login_name"])
+    except Exception as e:
+        raise map_err(e) from e
+
+
+# ---------- peatbriq-09 · 出砖放行 × 含水快测联检 ----------
+class ExitOrderBody(BaseModel):
+    exit_code: str
+    shift_id: int
+    brick_count: int = 0
+    pile_code: str = ""
+    required_checks: int = 3
+    note: str = ""
+
+
+class ExitReleaseBody(BaseModel):
+    stamp_code: str | None = None
+
+
+class ExitMoistBody(BaseModel):
+    exit_id: int
+    moisture_pct: float | None = None
+    use_stub: bool = False
+    sample_slot: str = ""
+
+
+class JointCheckBody(BaseModel):
+    exit_id: int
+
+
+class BrickPileBody(BaseModel):
+    pile_code: str
+    yard_slot: str = ""
+    cap_bricks: int = 100000
+
+
+@app.get("/api/exit-board")
+def api_exit_board(authorization: str | None = Header(default=None)):
+    actor_from(authorization)
+    return exit_flow.exit_board(db())
+
+
+@app.get("/api/exit-moisture/board")
+def api_exit_moisture_board(authorization: str | None = Header(default=None)):
+    actor_from(authorization)
+    return exit_moist_flow.moisture_board(db())
+
+
+@app.get("/api/exit-orders")
+def api_list_exit_orders(authorization: str | None = Header(default=None)):
+    actor_from(authorization)
+    return exit_flow.list_exit_orders(db())
+
+
+@app.post("/api/exit-orders")
+def api_create_exit_order(body: ExitOrderBody, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return exit_flow.create_exit_order(
+            db(),
+            exit_code=body.exit_code,
+            shift_id=body.shift_id,
+            brick_count=body.brick_count,
+            pile_code=body.pile_code,
+            required_checks=body.required_checks,
+            note=body.note,
+            actor=user["login_name"],
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.get("/api/exit-orders/{exit_id}")
+def api_get_exit_order(exit_id: int, authorization: str | None = Header(default=None)):
+    actor_from(authorization)
+    row = exit_flow.get_exit_detail(db(), exit_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="出砖单不存在")
+    return row
+
+
+@app.post("/api/exit-orders/{exit_id}/release")
+def api_release_exit(
+    exit_id: int,
+    body: ExitReleaseBody | None = None,
+    authorization: str | None = Header(default=None),
+):
+    user = actor_from(authorization, write=True)
+    try:
+        return exit_flow.release_exit(
+            db(),
+            exit_id=exit_id,
+            stamp_code=(body.stamp_code if body else None),
+            actor=user["login_name"],
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.post("/api/exit-moisture/receipts")
+def api_capture_exit_moist(
+    body: ExitMoistBody, authorization: str | None = Header(default=None)
+):
+    user = actor_from(authorization, write=True)
+    try:
+        return exit_moist_flow.capture_receipt(
+            db(),
+            exit_id=body.exit_id,
+            moisture_pct=body.moisture_pct,
+            use_stub=body.use_stub,
+            sample_slot=body.sample_slot,
+            actor=user["login_name"],
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.post("/api/exit-moisture/joint-check")
+def api_run_joint_check(body: JointCheckBody, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return exit_moist_flow.run_joint_check(
+            db(), exit_id=body.exit_id, actor=user["login_name"]
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.get("/api/brick-piles")
+def api_list_brick_piles(authorization: str | None = Header(default=None)):
+    actor_from(authorization)
+    conn = db()
+    return {
+        "piles": stack_flow.list_brick_piles(conn),
+        "ledger": stack_flow.list_brick_pile_ledger(conn),
+        "board": stack_flow.brick_stack_board(conn),
+    }
+
+
+@app.post("/api/brick-piles")
+def api_create_brick_pile(body: BrickPileBody, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return stack_flow.create_brick_pile(
+            db(),
+            pile_code=body.pile_code,
+            yard_slot=body.yard_slot,
+            cap_bricks=body.cap_bricks,
+            actor=user["login_name"],
+        )
     except Exception as e:
         raise map_err(e) from e
 

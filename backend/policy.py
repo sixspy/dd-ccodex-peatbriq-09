@@ -6,6 +6,29 @@ class PolicyError(Exception):
     pass
 
 
+class ConflictError(Exception):
+    """写口争用 / 重复物化冲突（HTTP 409），如同一出砖单双放。"""
+
+
+# peatbriq-09 · 出砖含水快测联检口径
+EXIT_MOIST_MAX_PCT = 26.0   # 出砖放行快测含水上限（%）
+EXIT_REQUIRED_CHECKS = 3    # 每个出砖单齐套所需快测回执（样位分项）数
+
+
+def assert_exit_joint_ready(joint: dict) -> None:
+    """放行前齐套闸：只认快测回执事实，缺测/超标一律拒放。"""
+    if not joint.get("complete"):
+        raise PolicyError(
+            f"出砖含水快测未齐套：应 {joint.get('required')} 项，"
+            f"实到 {joint.get('received')} 项，缺 {joint.get('missing')} 项；"
+            "缺含水快测回执禁止出正式放行章"
+        )
+    if not joint.get("all_pass"):
+        raise PolicyError(
+            f"含水快测联检判定「{joint.get('verdict')}」，超差回执不得放行盖章"
+        )
+
+
 CERT_GRADES = ("优燃", "合格", "次品", "拒收")
 
 
@@ -71,11 +94,17 @@ def handbook_blocks() -> list[dict]:
             "title": "争用",
             "body": "同一机次的结批与热值写口互斥。落败工班只记痕迹，不得覆盖正式证。",
         },
+        {
+            "title": "出砖快测联检（peatbriq-09）",
+            "body": "压砖结批出砖先入待检匣；每一出砖单的含水快测回执须齐套且不超放行上限。"
+            "放行章与齐套核验、砖垛入账在同一事务写入，缺快测则放行章零写入；"
+            "争用键「出砖快测锁」串行双放、一单一章，禁止缺快测仍出正式放行。",
+        },
     ]
     return base + list(HANDBOOK_APPEND)
 
 
 DOMAIN_BLURB = """
-泥炭压砖燃料台贯通湿基采掘登记、晾晒含水采集、压砖机次结批、热值检定出证、垛码入库与发运扣垛吨。
-业务强调机次结批与正式热值证的先后不变量；外置氧弹热量计与含水快测仪保持空桩可联。
+泥炭压砖燃料台贯通湿基采掘登记、晾晒含水采集、压砖机次结批、出砖含水快测联检与放行盖章、热值检定出证、垛码入库与发运扣垛吨。
+业务强调机次结批与正式热值证的先后不变量，以及 peatbriq-09「缺含水快测不得出正式放行章」的同事务齐套闸与「出砖快测锁」双放硬闸；外置氧弹热量计与含水快测仪保持空桩可联。
 """.strip()

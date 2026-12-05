@@ -132,5 +132,23 @@
       "status": "空垛",
       "updated_at": "2026-04-01T00:00:00+00:00"
     }
+  ],
+  "brick_piles": [
+    {
+      "pile_code": "BRK-砖垛甲",
+      "yard_slot": "压砖车间外·甲砖垛",
+      "cap_bricks": 50000,
+      "brick_count": 0,
+      "status": "空垛",
+      "updated_at": "2026-04-06T00:00:00+00:00"
+    },
+    {
+      "pile_code": "BRK-砖垛乙",
+      "yard_slot": "棚内·乙砖垛",
+      "cap_bricks": 30000,
+      "brick_count": 0,
+      "status": "空垛",
+      "updated_at": "2026-04-06T00:00:00+00:00"
+    }
   ]
 }

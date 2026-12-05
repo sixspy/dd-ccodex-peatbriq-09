@@ -214,6 +214,88 @@ CREATE TABLE IF NOT EXISTS stub_moisture_meter (
   last_pct REAL,
   updated_at TEXT
 );
+
+-- ===== peatbriq-09 · 压砖出砖缺含水快测联检 =====
+-- 出砖单（压砖机次结批后的出砖申请；未齐套前停在「待检」待检匣）
+CREATE TABLE IF NOT EXISTS brick_exit_orders (
+  id INTEGER PRIMARY KEY,
+  exit_code TEXT NOT NULL UNIQUE,
+  shift_id INTEGER NOT NULL REFERENCES press_shifts(id),
+  brick_count INTEGER NOT NULL DEFAULT 0,
+  pile_code TEXT NOT NULL DEFAULT 'BRK-砖垛甲',
+  required_checks INTEGER NOT NULL DEFAULT 3,
+  status TEXT NOT NULL DEFAULT '待检',
+  note TEXT NOT NULL DEFAULT '',
+  applicant TEXT NOT NULL DEFAULT '',
+  stamp_code TEXT NOT NULL DEFAULT '',
+  released_at TEXT NOT NULL DEFAULT '',
+  release_actor TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+-- 出砖含水快测回执（联检分项；同一出砖单按 seq 齐套）
+CREATE TABLE IF NOT EXISTS exit_moisture_receipts (
+  id INTEGER PRIMARY KEY,
+  receipt_code TEXT NOT NULL UNIQUE,
+  exit_id INTEGER NOT NULL REFERENCES brick_exit_orders(id),
+  seq INTEGER NOT NULL,
+  sample_slot TEXT NOT NULL DEFAULT '',
+  moisture_pct REAL NOT NULL,
+  verdict TEXT NOT NULL DEFAULT '合格',
+  source TEXT NOT NULL DEFAULT '手工',
+  operator TEXT NOT NULL DEFAULT '',
+  captured_at TEXT NOT NULL,
+  UNIQUE(exit_id, seq)
+);
+
+-- 快测联检记录（仅齐套合格时由联检服务写入；不能替代回执事实作放行依据）
+CREATE TABLE IF NOT EXISTS exit_joint_checks (
+  id INTEGER PRIMARY KEY,
+  check_code TEXT NOT NULL UNIQUE,
+  exit_id INTEGER NOT NULL REFERENCES brick_exit_orders(id),
+  required_checks INTEGER NOT NULL,
+  received_count INTEGER NOT NULL,
+  moisture_avg REAL NOT NULL,
+  verdict TEXT NOT NULL,
+  operator TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+-- 出砖放行章（正式放行物化；一出砖单至多一枚，UNIQUE(exit_id) 是双放硬闸）
+CREATE TABLE IF NOT EXISTS exit_release_stamps (
+  id INTEGER PRIMARY KEY,
+  stamp_code TEXT NOT NULL UNIQUE,
+  exit_id INTEGER NOT NULL UNIQUE REFERENCES brick_exit_orders(id),
+  received_count INTEGER NOT NULL,
+  required_checks INTEGER NOT NULL,
+  moisture_avg REAL NOT NULL,
+  actor TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+-- 砖垛库存（按砖数计；仅正式放行同事务入账）
+CREATE TABLE IF NOT EXISTS brick_piles (
+  id INTEGER PRIMARY KEY,
+  pile_code TEXT NOT NULL UNIQUE,
+  yard_slot TEXT NOT NULL DEFAULT '',
+  cap_bricks INTEGER NOT NULL DEFAULT 100000,
+  brick_count INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT '空垛',
+  updated_at TEXT NOT NULL
+);
+
+-- 砖垛出入台账（放行入垛 / 后续出垛）
+CREATE TABLE IF NOT EXISTS brick_pile_ledgers (
+  id INTEGER PRIMARY KEY,
+  pile_id INTEGER NOT NULL REFERENCES brick_piles(id),
+  exit_id INTEGER REFERENCES brick_exit_orders(id),
+  stamp_id INTEGER REFERENCES exit_release_stamps(id),
+  change_bricks INTEGER NOT NULL,
+  direction TEXT NOT NULL DEFAULT '入垛',
+  operator TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
 """
 
 
@@ -334,6 +416,19 @@ def load_seed(conn: sqlite3.Connection) -> None:
                 r.get("operator", ""),
                 r.get("note", ""),
                 r["created_at"],
+            ),
+        )
+    for bp in data.get("brick_piles", []):
+        conn.execute(
+            """INSERT INTO brick_piles(pile_code, yard_slot, cap_bricks, brick_count, status, updated_at)
+               VALUES (?,?,?,?,?,?)""",
+            (
+                bp["pile_code"],
+                bp.get("yard_slot", ""),
+                bp.get("cap_bricks", 100000),
+                bp.get("brick_count", 0),
+                bp.get("status", "空垛"),
+                bp["updated_at"],
             ),
         )
     conn.execute(
